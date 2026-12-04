@@ -18,9 +18,8 @@ class GameBatchRequest(BaseModel):
 
 
 def _get_client_ip(request: Request) -> str:
-    forwarded_for = request.headers.get("x-forwarded-for")
-    if forwarded_for:
-        return forwarded_for.split(",")[0].strip()
+    # uvicorn --proxy-headers sets request.client from trusted proxies only;
+    # never trust a client-supplied X-Forwarded-For directly.
     return request.client.host if request.client else "unknown"
 
 
@@ -39,7 +38,11 @@ def _enforce_search_rate_limit(request: Request) -> None:
     hits.append(now)
 
 @router.get("/search")
-async def search_games(request: Request, q: str, page: int = 1):
+async def search_games(
+    request: Request,
+    q: str = Query(..., min_length=1, max_length=100),
+    page: int = Query(1, ge=1, le=50),
+):
     _enforce_search_rate_limit(request)
     data = await rawg.search_games(query=q, page=page)
     games = [
@@ -104,7 +107,7 @@ async def proxy_game_image(url: str = Query(..., min_length=10, max_length=2000)
         upstream = await rawg.client.get(
             url,
             headers={"Accept": "image/*"},
-            follow_redirects=True,
+            follow_redirects=False,
         )
     except Exception:
         raise HTTPException(status_code=502, detail="Failed to fetch upstream image")

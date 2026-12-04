@@ -7,3 +7,6 @@ __pycache__/
 progress.md
 docker-compose.yml
 infrastructure.md
+__pycache__/
+*.pyc
+.env

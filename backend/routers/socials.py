@@ -3,7 +3,7 @@ import logging
 from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from typing import Optional
 
@@ -28,6 +28,13 @@ def _enforce_friend_request_rate_limit(user_id: str) -> None:
     if len(hits) >= FRIEND_REQUEST_RATE_LIMIT_PER_MINUTE:
         raise HTTPException(status_code=429, detail="Too many requests. Try again in a minute.")
     hits.append(now)
+
+
+def _require_uuid(value: str, label: str = "ID") -> str:
+    try:
+        return str(uuid.UUID(value))
+    except (ValueError, AttributeError, TypeError):
+        raise HTTPException(status_code=400, detail=f"Invalid {label} format")
 
 
 class FriendRequestCreate(BaseModel):
@@ -108,7 +115,7 @@ async def get_social_summary(current_user: AuthenticatedUser = Depends(get_curre
 
 
 @router.get("/search")
-async def search_profiles(q: str, current_user: AuthenticatedUser = Depends(get_current_user)):
+async def search_profiles(q: str = Query(..., max_length=50), current_user: AuthenticatedUser = Depends(get_current_user)):
     query = q.strip()
     if len(query) < 2:
         return {"results": []}
@@ -127,11 +134,7 @@ async def search_profiles(q: str, current_user: AuthenticatedUser = Depends(get_
 
 @router.post("/requests")
 async def send_friend_request(body: FriendRequestCreate, current_user: AuthenticatedUser = Depends(get_current_user)):
-    target_id = body.profile_id
-    try:
-        uuid.UUID(target_id)
-    except (ValueError, AttributeError):
-        raise HTTPException(status_code=400, detail="Invalid profile ID format")
+    target_id = _require_uuid(body.profile_id, "profile ID")
     if target_id == current_user.id:
         raise HTTPException(status_code=400, detail="You cannot add yourself")
     _enforce_friend_request_rate_limit(current_user.id)
@@ -172,6 +175,7 @@ async def send_friend_request(body: FriendRequestCreate, current_user: Authentic
 
 @router.post("/requests/{request_id}/accept")
 async def accept_friend_request(request_id: str, current_user: AuthenticatedUser = Depends(get_current_user)):
+    request_id = _require_uuid(request_id, "request ID")
     result = supabase_admin.table("friendships")\
         .update({"status": "accepted"})\
         .eq("id", request_id)\
@@ -186,6 +190,7 @@ async def accept_friend_request(request_id: str, current_user: AuthenticatedUser
 
 @router.delete("/requests/{request_id}")
 async def delete_friend_request(request_id: str, current_user: AuthenticatedUser = Depends(get_current_user)):
+    request_id = _require_uuid(request_id, "request ID")
     result = supabase_admin.table("friendships")\
         .delete()\
         .eq("id", request_id)\
@@ -200,14 +205,18 @@ async def delete_friend_request(request_id: str, current_user: AuthenticatedUser
 
 @router.delete("/friends/{friend_id}")
 async def remove_friend(friend_id: str, current_user: AuthenticatedUser = Depends(get_current_user)):
-    result = supabase_admin.table("friendships")\
-        .delete()\
-        .eq("status", "accepted")\
-        .or_(
-            f"and(requester_id.eq.{current_user.id},addressee_id.eq.{friend_id}),"
-            f"and(requester_id.eq.{friend_id},addressee_id.eq.{current_user.id})"
-        )\
-        .execute()
+    friend_id = _require_uuid(friend_id, "friend ID")
+    me = current_user.id
+    deleted = []
+    for requester, addressee in ((me, friend_id), (friend_id, me)):
+        res = supabase_admin.table("friendships")\
+            .delete()\
+            .eq("status", "accepted")\
+            .eq("requester_id", requester)\
+            .eq("addressee_id", addressee)\
+            .execute()
+        deleted.extend(res.data or [])
+    result = type("R", (), {"data": deleted})()
 
     if not result.data:
         raise HTTPException(status_code=404, detail="Friendship not found")

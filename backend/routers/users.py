@@ -4,6 +4,7 @@ from typing import Optional
 from middleware.auth import get_current_user, AuthenticatedUser
 from gotrue.errors import AuthApiError
 import os
+import uuid
 import dotenv
 from db import supabase, supabase_admin
 import logging
@@ -16,6 +17,13 @@ router = APIRouter(prefix="/users", tags=["users"])
 
 
 
+def _check_uuid(value: str) -> None:
+    try:
+        uuid.UUID(value)
+    except (ValueError, AttributeError, TypeError):
+        raise HTTPException(status_code=400, detail="Invalid user ID format")
+
+
 class ProfileUpdate(BaseModel):
     username: Optional[str] = Field(None, min_length=2, max_length=30, pattern=r'^[a-zA-Z0-9_.-]+$')
     bio: Optional[str] = Field(None, max_length=500)
@@ -23,7 +31,7 @@ class ProfileUpdate(BaseModel):
 
 @router.get("/me")
 async def get_my_profile(user: AuthenticatedUser = Depends(get_current_user)):
-    response = supabase.table("profiles").select("*").eq("id", user.id).single().execute()
+    response = supabase.table("profiles").select("id, username, avatar_url, bio, created_at").eq("id", user.id).single().execute()
     if not response.data:
         raise HTTPException(status_code=404, detail="Profile not found")
     return response.data
@@ -54,6 +62,7 @@ async def delete_my_account(user: AuthenticatedUser = Depends(get_current_user))
 
 @router.get("/{user_id}")
 async def get_user_profile(user_id: str):
+    _check_uuid(user_id)
     response = supabase.table("profiles").select("id, username, avatar_url, bio, created_at").eq("id", user_id).single().execute()
     if not response.data:
         raise HTTPException(status_code=404, detail="Profile not found")
@@ -75,5 +84,6 @@ async def update_user_profile(user_id: str, body: ProfileUpdate, user: Authentic
 
 @router.get("/{user_id}/reviews")
 async def get_user_reviews(user_id: str):
-    result = supabase.table("reviews").select("*").eq("user_id", user_id).order("created_at", desc=True).execute()
+    _check_uuid(user_id)
+    result = supabase.table("reviews").select("*").eq("user_id", user_id).order("created_at", desc=True).limit(100).execute()
     return {"results": result.data}
